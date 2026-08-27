@@ -81,7 +81,7 @@ module Faraday
 
         response.on_complete do |response_env|
           if follow_redirect?(response_env, response)
-            raise RedirectLimitReached, response if follows.zero?
+            raise RedirectLimitReached, response if follows <= 0
 
             new_request_env = update_env(dup_env(response_env), request_body, response)
             callback&.call(response_env, new_request_env)
