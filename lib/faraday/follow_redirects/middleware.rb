@@ -2,6 +2,41 @@
 
 module Faraday
   module FollowRedirects
+    # Internal request-environment and body replay helpers.
+    module RedirectRequest
+      private
+
+      def redirect_env(response_env, request_body, request_body_position, response)
+        env = update_env(dup_env(response_env), request_body, response)
+        callback&.call(response_env, env)
+        replay_body(env[:body], request_body, request_body_position)
+        env
+      end
+
+      def body_position(body)
+        body.pos if body.respond_to?(:pos)
+      rescue IOError, SystemCallError
+        nil
+      end
+
+      def replay_body(body, original_body, position)
+        return unless body.equal?(original_body) && body.respond_to?(:read)
+
+        unless position && body.respond_to?(:seek)
+          raise Faraday::Error, 'cannot replay non-rewindable request body after redirect'
+        end
+
+        body.seek(position)
+      rescue IOError, SystemCallError, ArgumentError => e
+        raise Faraday::Error, "cannot replay request body after redirect: #{e.message}"
+      end
+
+      def clear_redirect_headers(env, from_url, to_url)
+        clear_host_header(env, from_url)
+        clear_authorization_header(env, from_url, to_url)
+      end
+    end
+
     # Public: Follow HTTP 301, 302, 303, 307, and 308 redirects.
     #
     # For HTTP 301, 302, and 303, the original GET, POST, PUT, DELETE, or PATCH
@@ -21,6 +56,8 @@ module Faraday
     #     faraday.adapter Faraday.default_adapter
     #   end
     class Middleware < Faraday::Middleware
+      include RedirectRequest
+
       # HTTP methods for which 30x redirects can be followed
       ALLOWED_METHODS = Set.new %i[head options get post put patch delete]
       # HTTP redirect status codes that this middleware implements
@@ -137,31 +174,6 @@ module Faraday
         @options[:callback]
       end
 
-      def redirect_env(response_env, request_body, request_body_position, response)
-        env = update_env(dup_env(response_env), request_body, response)
-        callback&.call(response_env, env)
-        replay_body(env[:body], request_body, request_body_position)
-        env
-      end
-
-      def body_position(body)
-        body.pos if body.respond_to?(:pos)
-      rescue IOError, SystemCallError
-        nil
-      end
-
-      def replay_body(body, original_body, position)
-        return unless body.equal?(original_body) && body.respond_to?(:read)
-
-        unless position && body.respond_to?(:seek)
-          raise Faraday::Error, 'cannot replay non-rewindable request body after redirect'
-        end
-
-        body.seek(position)
-      rescue IOError, SystemCallError, ArgumentError => e
-        raise Faraday::Error, "cannot replay request body after redirect: #{e.message}"
-      end
-
       # Internal: escapes unsafe characters from an URL which might be a path
       # component only or a fully qualified URI so that it can be joined onto an
       # URI:HTTP using the `+` operator. Doesn't escape "%" characters so to not
@@ -178,11 +190,6 @@ module Faraday
         return env unless @options.fetch(:clear_authorization_header, true)
 
         env[:request_headers].delete(AUTH_HEADER)
-      end
-
-      def clear_redirect_headers(env, from_url, to_url)
-        clear_host_header(env, from_url)
-        clear_authorization_header(env, from_url, to_url)
       end
 
       def clear_host_header(env, from_url)
